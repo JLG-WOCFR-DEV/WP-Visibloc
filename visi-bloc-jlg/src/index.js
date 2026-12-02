@@ -50,7 +50,7 @@ import {
 import { __, sprintf, _n } from '@wordpress/i18n';
 import { __experimentalGetSettings, dateI18n, format as formatDate } from '@wordpress/date';
 import apiFetch from '@wordpress/api-fetch';
-import { subscribe, select, useSelect } from '@wordpress/data';
+import { subscribe, select, useSelect, useDispatch } from '@wordpress/data';
 import autop from '@wordpress/autop';
 import debounce from 'lodash/debounce';
 import { decodeEntities } from '@wordpress/html-entities';
@@ -3476,10 +3476,89 @@ function addVisibilityAttributesToGroup(settings, name) {
     return settings;
 }
 
+function getBlockVisibilityRules(attributes) {
+    if (!attributes) {
+        return [];
+    }
+
+    if (attributes.isHidden) {
+        return [__('Bloc masqué manuellement.', 'visi-bloc-jlg')];
+    }
+
+    const details = getVisibilitySummariesForAttributes(attributes);
+    return details.conditionalDescription.split('\n').filter(Boolean);
+}
+
+function BlockVisibilitySummary({ clientId, attributes, onEditHiddenRule }) {
+    const ancestors = useSelect((selectStore) => {
+        const editor = selectStore('core/block-editor');
+        return editor.getBlockParents(clientId)
+            .map((id) => editor.getBlock(id))
+            .filter((block) => block && isSupportedBlockName(block.name));
+    }, [clientId]);
+    const { selectBlock } = useDispatch('core/block-editor');
+
+    const ownRules = getBlockVisibilityRules(attributes);
+    const parentRules = ancestors
+        .map((block) => ({ block, rules: getBlockVisibilityRules(block.attributes) }))
+        .filter(({ rules }) => rules.length > 0);
+
+    if (!attributes && !parentRules.length) {
+        return null;
+    }
+
+    const renderRules = (rules) => (
+        <ul className="visibloc-visibility-summary__rules">
+            {rules.map((label) => <li key={label}>{label}</li>)}
+        </ul>
+    );
+
+    return (
+        <PanelBody title={__('Qui verra ce bloc ?', 'visi-bloc-jlg')} initialOpen={true}>
+            {ownRules.length > 0 && (
+                <div>
+                    {renderRules(ownRules)}
+                    {attributes.isHidden && (
+                        <Button variant="secondary" onClick={onEditHiddenRule}>
+                            {__('Modifier cette règle', 'visi-bloc-jlg')}
+                        </Button>
+                    )}
+                </div>
+            )}
+            {parentRules.map(({ block, rules }) => {
+                const title = block.attributes.metadata?.name
+                    || select('core/blocks').getBlockType(block.name)?.title
+                    || block.name;
+                return (
+                    <div className="visibloc-visibility-summary__parent" key={block.clientId}>
+                        <strong>{sprintf(__('Bloc parent « %s »', 'visi-bloc-jlg'), title)}</strong>
+                        {renderRules(rules)}
+                        <Button variant="secondary" onClick={() => selectBlock(block.clientId)}>
+                            {sprintf(__('Sélectionner le parent « %s »', 'visi-bloc-jlg'), title)}
+                        </Button>
+                    </div>
+                );
+            })}
+            {!ownRules.length && !parentRules.length && (
+                <p>{__('Aucune restriction de visibilité Visibloc pour ce bloc.', 'visi-bloc-jlg')}</p>
+            )}
+        </PanelBody>
+    );
+}
+
 const withVisibilityControls = createHigherOrderComponent((BlockEdit) => {
     return (props) => {
         if (!isSupportedBlockName(props.name)) {
-            return <BlockEdit {...props} />;
+            return (
+                <Fragment>
+                    <BlockEdit {...props} />
+                    {props.isSelected && (
+                        <InspectorControls>
+                            <BlockVisibilitySummary clientId={props.clientId} />
+                        </InspectorControls>
+                    )}
+                </Fragment>
+            );
         }
 
         const { attributes, setAttributes, isSelected, clientId } = props;
@@ -3628,6 +3707,15 @@ const withVisibilityControls = createHigherOrderComponent((BlockEdit) => {
         );
         const [isFallbackPreviewVisible, setFallbackPreviewVisible] = useState(false);
         const [activeInspectorStep, setActiveInspectorStep] = useState('device');
+        const [ruleEditRequest, setRuleEditRequest] = useState(0);
+        const [isVisibilityPanelOpen, setVisibilityPanelOpen] = useState(true);
+        const hiddenRuleControl = useRef(null);
+
+        useEffect(() => {
+            if (ruleEditRequest > 0) {
+                hiddenRuleControl.current?.querySelector('input, button')?.focus();
+            }
+        }, [ruleEditRequest]);
         const [isRecipeModalOpen, setRecipeModalOpen] = useState(false);
         const [reliabilityAnnouncement, setReliabilityAnnouncement] = useState('');
         const reliabilityAnnouncementRef = useRef({ level: '', score: 0 });
@@ -5484,80 +5572,89 @@ const withVisibilityControls = createHigherOrderComponent((BlockEdit) => {
                 label: __('Appareils', 'visi-bloc-jlg'),
                 summary: deviceVisibilitySummary,
                 content: (
-                    <BaseControl label={__('Visibilité par appareil', 'visi-bloc-jlg')}>
-                        <div className="visi-bloc-device-toggle-groups">
-                            {HAS_TOGGLE_GROUP_SUPPORT
-                                ? DEVICE_VISIBILITY_OPTIONS.map((group) => {
-                                      const isGroupActive = group.options.some(
-                                          (option) => option.id === deviceVisibility,
-                                      );
-
-                                      return (
-                                          <div
-                                              key={group.id}
-                                              className="visi-bloc-device-toggle-group"
-                                          >
-                                              <BaseControl.VisualLabel>
-                                                  {group.label}
-                                              </BaseControl.VisualLabel>
-                                              <ToggleGroupControl
-                                                  className="visi-bloc-device-toggle"
-                                                  isBlock
-                                                  isDeselectable
-                                                  value={
-                                                      isGroupActive
-                                                          ? deviceVisibility
-                                                          : undefined
-                                                  }
-                                                  onChange={(newValue) =>
-                                                      setAttributes({
-                                                          deviceVisibility:
-                                                              newValue ||
-                                                              DEVICE_VISIBILITY_DEFAULT_OPTION.id,
-                                                      })
-                                                  }
-                                              >
-                                                  {group.options.map((option) => (
-                                                      <ToggleGroupOption
-                                                          key={option.id}
-                                                          value={option.id}
-                                                          icon={option.icon}
-                                                          label={option.label}
-                                                      />
-                                                  ))}
-                                              </ToggleGroupControl>
-                                          </div>
-                                      );
-                                  })
-                                : (
-                                      <SelectControl
-                                          className="visi-bloc-device-toggle-select"
-                                          value={deviceVisibility}
-                                          options={DEVICE_VISIBILITY_SELECT_OPTIONS}
-                                          onChange={(newValue) =>
-                                              setAttributes({
-                                                  deviceVisibility:
-                                                      newValue ||
-                                                      DEVICE_VISIBILITY_DEFAULT_OPTION.id,
-                                              })
-                                          }
-                                      />
-                                  )}
-                            <Button
-                                className="visi-bloc-device-toggle-reset"
-                                variant="link"
-                                isLink
-                                onClick={() =>
-                                    setAttributes({
-                                        deviceVisibility: DEVICE_VISIBILITY_DEFAULT_OPTION.id,
-                                    })
-                                }
-                                disabled={deviceVisibility === DEVICE_VISIBILITY_DEFAULT_OPTION.id}
-                            >
-                                {DEVICE_VISIBILITY_DEFAULT_OPTION.label}
-                            </Button>
+                    <Fragment>
+                        <div ref={hiddenRuleControl}>
+                            <ToggleControl
+                                label={__('Masquer ce bloc', 'visi-bloc-jlg')}
+                                checked={Boolean(isHidden)}
+                                onChange={(hidden) => setAttributes({ isHidden: hidden })}
+                            />
                         </div>
-                    </BaseControl>
+                        <BaseControl label={__('Visibilité par appareil', 'visi-bloc-jlg')}>
+                            <div className="visi-bloc-device-toggle-groups">
+                                {HAS_TOGGLE_GROUP_SUPPORT
+                                    ? DEVICE_VISIBILITY_OPTIONS.map((group) => {
+                                          const isGroupActive = group.options.some(
+                                              (option) => option.id === deviceVisibility,
+                                          );
+
+                                          return (
+                                              <div
+                                                  key={group.id}
+                                                  className="visi-bloc-device-toggle-group"
+                                              >
+                                                  <BaseControl.VisualLabel>
+                                                      {group.label}
+                                                  </BaseControl.VisualLabel>
+                                                  <ToggleGroupControl
+                                                      className="visi-bloc-device-toggle"
+                                                      isBlock
+                                                      isDeselectable
+                                                      value={
+                                                          isGroupActive
+                                                              ? deviceVisibility
+                                                              : undefined
+                                                      }
+                                                      onChange={(newValue) =>
+                                                          setAttributes({
+                                                              deviceVisibility:
+                                                                  newValue ||
+                                                                  DEVICE_VISIBILITY_DEFAULT_OPTION.id,
+                                                          })
+                                                      }
+                                                  >
+                                                      {group.options.map((option) => (
+                                                          <ToggleGroupOption
+                                                              key={option.id}
+                                                              value={option.id}
+                                                              icon={option.icon}
+                                                              label={option.label}
+                                                          />
+                                                      ))}
+                                                  </ToggleGroupControl>
+                                              </div>
+                                          );
+                                      })
+                                    : (
+                                          <SelectControl
+                                              className="visi-bloc-device-toggle-select"
+                                              value={deviceVisibility}
+                                              options={DEVICE_VISIBILITY_SELECT_OPTIONS}
+                                              onChange={(newValue) =>
+                                                  setAttributes({
+                                                      deviceVisibility:
+                                                          newValue ||
+                                                          DEVICE_VISIBILITY_DEFAULT_OPTION.id,
+                                                  })
+                                              }
+                                          />
+                                      )}
+                                <Button
+                                    className="visi-bloc-device-toggle-reset"
+                                    variant="link"
+                                    isLink
+                                    onClick={() =>
+                                        setAttributes({
+                                            deviceVisibility: DEVICE_VISIBILITY_DEFAULT_OPTION.id,
+                                        })
+                                    }
+                                    disabled={deviceVisibility === DEVICE_VISIBILITY_DEFAULT_OPTION.id}
+                                >
+                                    {DEVICE_VISIBILITY_DEFAULT_OPTION.label}
+                                </Button>
+                            </div>
+                        </BaseControl>
+                    </Fragment>
                 ),
             },
             {
@@ -5958,6 +6055,15 @@ const withVisibilityControls = createHigherOrderComponent((BlockEdit) => {
                             </ToolbarGroup>
                         </BlockControls>
                         <InspectorControls>
+                            <BlockVisibilitySummary
+                                clientId={clientId}
+                                attributes={attributes}
+                                onEditHiddenRule={() => {
+                                    setVisibilityPanelOpen(true);
+                                    setActiveInspectorStep('device');
+                                    setRuleEditRequest((request) => request + 1);
+                                }}
+                            />
                             <PanelBody
                                 title={__('Assistant Onboarding', 'visi-bloc-jlg')}
                                 initialOpen={false}
@@ -6018,7 +6124,8 @@ const withVisibilityControls = createHigherOrderComponent((BlockEdit) => {
                             </PanelBody>
                             <PanelBody
                                 title={__('Parcours de visibilité', 'visi-bloc-jlg')}
-                                initialOpen={true}
+                                opened={isVisibilityPanelOpen}
+                                onToggle={setVisibilityPanelOpen}
                                 className="visibloc-panel--guided"
                             >
                                 <div className="visibloc-editor-mode">
@@ -6261,6 +6368,7 @@ const withVisibilityControls = createHigherOrderComponent((BlockEdit) => {
                                 )}
                                 {inspectorTabs.length > 0 && (
                                     <TabPanel
+                                        key={ruleEditRequest}
                                         className="visibloc-stepper"
                                         activeClass="is-active"
                                         initialTabName={activeInspectorStep}

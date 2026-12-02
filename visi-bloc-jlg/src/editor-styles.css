@@ -1122,3 +1122,12 @@ body.visibloc-high-visibility .visibloc-diagnostic-actions__item .components-but
         box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.16);
     }
 }
+
+.visibloc-visibility-summary__rules {
+    list-style: disc;
+    padding-inline-start: 1.25em;
+}
+
+.visibloc-visibility-summary__parent {
+    margin-block-start: 12px;
+}
